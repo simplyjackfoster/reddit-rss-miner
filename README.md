@@ -1,8 +1,19 @@
 # reddit-rss-miner
 
 Search subreddits for product mentions and pull the matching posts and comments into a clean
-JSONL file, with the filtering stats disclosed alongside. Uses Reddit's classic RSS feeds
-authenticated with a private feed token. No OAuth app, no browser automation.
+JSONL file, with the filtering stats disclosed alongside. No OAuth app, no browser automation.
+
+It reads from three sources and writes one row format, so their output merges:
+
+| source | flag | what it is for | needs |
+|---|---|---|---|
+| Live Reddit RSS | default | what people are saying now, found through Reddit's own search | your feed token |
+| Arctic Shift API | `--source arctic` | full history of a subreddit, with scores and reply structure | nothing |
+| Dump files | `--import FILES` | the same history from files on your disk: offline, no rate limit | the files |
+
+The archive sources come from [Arctic Shift](https://github.com/ArthurHeitmann/arctic_shift), a
+public archive of Reddit. See [Archive sources](#archive-sources) and
+[How this compares with using Arctic Shift directly](#how-this-compares-with-using-arctic-shift-directly).
 
 ## Why RSS
 
@@ -74,6 +85,63 @@ exhausts at or above 900 posts the crawl prints a distinct `[ceiling]` line and 
 `ceiling_suspected: true` in the summary. That is a platform limit, not confirmation that no older
 history exists. Search mode with `--time year` or `--time month` reaches further back.
 
+### Archive sources
+
+History, scores and reply structure, without the feed token. Every post and comment in the date
+window is read and tested here with the same `terms.json` filter batch mode uses, so coverage
+depends on the window and not on what a search engine chose to return.
+
+```bash
+# every mention of your products in two subreddits during 2024, from the archive API
+reddit-rss-miner --source arctic --subs CreditCards,churning --terms terms.json \
+                 --after 2024-01-01 --before 2025-01-01 --rows 2024.jsonl
+
+# a whole subreddit, unfiltered, past the 1,000-item ceiling
+reddit-rss-miner --source arctic --full-subreddit productivity --rows productivity.jsonl
+
+# the same from dump files on disk (monthly RS_/RC_ dumps, per-subreddit dumps, JSONL exports)
+pip install zstandard        # only for .zst files; or: pip install 'reddit-rss-miner[dumps]'
+reddit-rss-miner --import RS_2024-06.zst RC_2024-06.zst --subs CreditCards --terms terms.json --rows june.jsonl
+
+# one thread with scores and parent ids
+reddit-rss-miner --source arctic --post r/productivity/comments/qpfrdk --out thread.json
+
+# everything one account posted, anywhere on Reddit (a company's support account, say)
+reddit-rss-miner --source arctic --author AcmeSupport --after 2024-01-01 --rows acme.jsonl
+```
+
+Each scan writes `<rows>.scan.json` beside the rows: items evaluated, rows kept, discards by reason,
+a verdict per term, and the notes below. Leave out `--terms` and every item is a row, tagged
+`dedicated_subreddit` like a crawl. `--thread-context` and `--flag-authors` work as in batch mode.
+
+**If the archive goes down mid-run, nothing is lost.** The API is a free service run by one person
+and has outages. Requests are retried briefly, then the scan stops with exit code 3 after saving
+its place. Run the same command again with `--resume` and it continues from the last item handled,
+with no row missed or written twice. `--resume` refuses to touch a rows file that an archive scan
+did not write, so it cannot erase an RSS crawl. Dump files have no such risk: once downloaded they keep
+working whatever happens to the server. Get them from Arctic Shift's
+[download links](https://github.com/ArthurHeitmann/arctic_shift/blob/master/download_links.md).
+
+**Use dump files for large windows.** Always give the API an `--after` date: without one it walks
+the whole history, and says so. The API returns 100 items per request, so a busy subreddit
+over several years is tens of thousands of requests against a volunteer's server. A monthly dump
+holds all of Reddit; naming `--subs` makes the reader skip other subreddits before parsing them.
+Give the posts file and the comments file together so comment rows can carry their thread's title.
+
+#### Add scores to rows you already mined
+
+RSS carries no score, comment count, parent comment or flair. `--enrich` looks each row's id up in
+the archive and fills those in. The row's own text is kept, since the live copy is the current one.
+
+```bash
+reddit-rss-miner --enrich rows.jsonl                               # from the archive API, in place
+reddit-rss-miner --enrich rows.jsonl --import RC_2024-06.zst --out rows.scored.jsonl   # from dump files
+```
+
+Rows the archive does not have are kept as they are and counted. The archive holds a placeholder
+score (1 or 0) for about 36 hours after something is posted. Those rows come back with
+`score_final: false`; run `--enrich` again later and the settled score replaces the placeholder.
+
 ### Query the output with SQL
 
 ```bash
@@ -91,7 +159,18 @@ miner itself needs only `requests`.
 
 `sub, post_id, post_title, item_id, item_type (post|comment), author, body, url, updated,
 links, images, matched_terms, matched_in (post|comment|thread_context|dedicated_subreddit), snippet,
-author_flags`
+author_flags, score, num_comments, parent_id, author_flair, post_flair, origin (rss|arctic_api|dump),
+score_final, removal`
+
+The last eight were added in 0.5, after `author_flags`, so the first fifteen keep their order. They
+are `null` when unknown: a row from RSS has `score: null`, never `0`, until `--enrich` fills it.
+`parent_id` is the comment or post a comment replies to. `removal` says why the archive saw an item
+removed (`deleted`, `moderator`, ...). Files written before 0.5 still convert and query; their
+missing columns read as NULL and their `origin` as `rss`.
+
+The same post or comment can appear in several files (mined live, then read from the archive).
+`--query` exposes an `items` view with one row per item, taking the text from the live copy and the
+score from whichever copy has a settled one. See [QUERY_GUIDE.md](QUERY_GUIDE.md).
 
 `author_flags` is filled from `--flag-authors` (repeatable, `name1,name2` or `label:name1,name2`,
 case-insensitive). RSS exposes no flair or moderator status, so nothing is inferred: a company's
@@ -153,9 +232,48 @@ A distinctive name (Obsidian) needs only `search` and `aliases`. A common-word n
   processes on the token. Ten products at 100 posts each is roughly 20 minutes worst case.
 - Strict filtering is the default. `--thread-context` also keeps non-matching comments under
   matched posts, tagged `thread_context`.
-- RSS carries no score, parent id, depth, or total comment count. Comments are flat.
+- RSS carries no score, parent id, depth, or total comment count. Use `--enrich`, or an archive
+  source, to get them.
+- The archive is behind real time. New items usually appear within minutes, but it has stalled for
+  days before. For "what was said this week", use the RSS source.
+- An archive `--after`/`--before` window is in UTC. With dump files `--after` includes its instant
+  and `--before` does not. The API applies its own rule at the exact boundary second.
+- Simple mode's query on `--source arctic` is plain keywords in one subreddit. Reddit operators
+  (`title:`, OR, quoted phrases) only mean something to the RSS source.
+- If more than 100 items in one subreddit share the same second, the API scan can miss some of
+  them. It is counted as `boundary_overflows` in the stats. Dump files do not have this limit.
 - Stats count discards per (item, term) pair but the discard rate per item; they only sum exactly
   when no post is hit by more than one term.
+
+## How this compares with using Arctic Shift directly
+
+| | Arctic Shift alone | this tool |
+|---|---|---|
+| History before the newest ~1,000 items | yes | yes, through `--source arctic` or `--import` |
+| Scores, comment counts, parent ids, flair | yes | yes, and `--enrich` adds them to live rows |
+| Posts from the last few minutes, or while the archive is stalled or down | no | yes, through RSS |
+| Reddit's own search (phrases, OR, `title:`), busy subreddits included | no: keyword search is limited and refuses busy subreddits | yes, through RSS |
+| Relevance filter with every discard counted | no: you write your own | yes, on all three sources |
+| Works with no account or token | yes | yes, for the archive sources |
+| Works with the archive's server offline | only with dumps and your own script | yes: RSS, and `--import` reads the dumps |
+| Outage in the middle of a long pull | start again | `--resume` continues exactly |
+| One typed table across sources, with SQL | no | yes: Parquet, DuckDB, the `items` view |
+| One author's posts and comments across Reddit | yes | yes: `--source arctic --author NAME` |
+| Counts over time, top authors, who replies to whom | API endpoints, which time out on busy subreddits | SQL, over the rows you pulled; see the query guide |
+
+What stays true and cannot be engineered away:
+
+- History still comes from Arctic Shift's data. This tool reads it; it does not collect its own
+  archive. Dump files you have downloaded are yours to keep.
+- Live data still uses your Reddit account's feed token, at about one request per second.
+- Anything that needs all of Reddit at once is still Arctic Shift's: counts across every subreddit,
+  subscriber numbers over time, finding posts by the URL they link to, and its subreddit directory,
+  rules, wiki pages, user directory and short-link lookup. This tool answers questions about the
+  subreddits, authors and dates you pulled.
+- The archive API client here is tested against a stand-in that follows Arctic Shift's published
+  schemas. The real service was offline while it was written (HTTP 530 on every attempt), so the
+  first live run is the first real check; the dump reader does not depend on it.
+- Reddit's terms apply to what you do with the data whichever source it came from.
 
 ## Programmatic use
 
@@ -170,6 +288,21 @@ for post in client.search("productivity", '"things 3"', limit=20):     # Entry o
 result = BatchRunner(client, load_terms("terms.json"), BatchOptions(limit=100), StderrReporter()).run(["productivity", "macapps"])
 result.rows            # list[Row]      -> row.to_dict()
 result.stats           # BatchStats     -> stats.to_dict(), stats.summary()
+```
+
+The archive sources plug into the same pieces:
+
+```python
+from reddit_rss_miner import (ArchiveScanner, ArchiveTransport, ArcticShiftClient, DumpSource, ScanOptions,
+                              load_terms, parse_when)
+from reddit_rss_miner.crawl import JsonlAppender
+
+source = ArcticShiftClient(ArchiveTransport())              # or DumpSource(["RS_2024-06.zst", "RC_2024-06.zst"])
+out = JsonlAppender("rows.jsonl", resume=False)
+stats = ArchiveScanner(source, load_terms("terms.json"), options=ScanOptions(after=parse_when("2024-06-01"))).scan(["CreditCards"], out)
+out.close()
+
+post, comments = source.comments("r/CreditCards/comments/abc123")     # Entry objects with score and parent_id
 ```
 
 `run_batch(...)`, `RedditRSS`, `load_env` and `match_term` are kept as aliases for code written
@@ -195,7 +328,14 @@ reddit_rss_miner/
                 BatchStats, Reporter                   progress reporting via a Reporter protocol
   writers.py    JsonlFileSink, InMemorySink (RowSink)  output; the runner never touches the filesystem
   export.py     ROW_SCHEMA, write_parquet, connect,     typed Parquet export and SQL over rows via DuckDB
-                query                                   (optional dependency)
+                query                                   (optional dependency); the de-duplicated items view
+  archive.py    entry_from_record, ArchiveTransport,    archive records as Entry objects; the Arctic Shift
+                ArcticShiftClient                       API client. Holds no credentials, by construction
+  dumps.py      iter_records, DumpSource                local .zst/.jsonl/.gz dump files as a source
+                                                        (zstandard is an optional dependency)
+  scan.py       ArchiveScanner, ScanState, ScanStats    every item in a window through the filter;
+                                                        checkpoint and exact resume
+  enrich.py     enrich_file                             score, parent and flair onto existing rows
   cli.py        build_parser(), main()                 argument parsing and the composition root
 ```
 
@@ -204,11 +344,20 @@ satisfying `PostSearcher` + `CommentFetcher`, any `Reporter`, and injectable `sl
 whole batch pipeline is tested offline with a fake client and no monkeypatching. Concrete classes are
 wired together only in `cli.py`.
 
+The feed token cannot reach the archive. `RateLimitedTransport` adds it to requests for reddit.com;
+`ArchiveTransport` is a separate class with no credentials in it, and the archive commands never
+load them. A test asserts that an archive request carries no `feed` or `user` parameter.
+
 ## Credits
 
 Outbound link/image/video extraction from feed HTML and the per-subreddit fetch option were adapted
 from ideas in [sametcn99/reddit-rss-api](https://github.com/sametcn99/reddit-rss-api), a Deno
 service that serves subreddit listing feeds as JSON. Re-implemented here in stdlib Python.
+
+History, scores and reply structure come from [Arctic Shift](https://github.com/ArthurHeitmann/arctic_shift)
+by Arthur Heitmann, through its public API and dump files. No code from that project is used here;
+the dump reader and API client were written against its published format notes and schemas. It is a
+free service: keep `--delay` at one second or more, and use dump files for large pulls.
 
 ## Tests
 
@@ -218,6 +367,12 @@ Offline, no network:
 python3 -m pytest
 ```
 
-Modules are tested individually (`tests/test_<module>.py`); `tests/conftest.py` holds the shared
-fake client scenario. The batch tests assert the exact row schema and `stats.json` key layout, since
+Install the test extras first (`pip install -e '.[test]'`); the DuckDB and zstandard tests skip
+themselves when those are missing. Modules are tested individually (`tests/test_<module>.py`);
+`tests/conftest.py` holds the shared fake client scenario and a fake archive that answers like the
+Arctic Shift API, including an outage. The batch tests assert the exact row schema and `stats.json` key layout, since
 downstream consumers depend on them.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

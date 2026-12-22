@@ -4,15 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reddit-rss-miner"
-version = "0.4.0"
-description = "Search subreddits for product mentions and pull matching posts and comments via authenticated Reddit RSS feeds."
+version = "0.5.0"
+description = "Mine subreddits for product mentions: live via authenticated Reddit RSS, with full history, scores and reply structure from the Arctic Shift archive."
+license = { text = "MIT" }
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["requests>=2.31"]
 
 [project.optional-dependencies]
 query = ["duckdb>=1.0"]
-test = ["pytest>=8", "duckdb>=1.0"]
+dumps = ["zstandard>=0.22"]
+all = ["duckdb>=1.0", "zstandard>=0.22"]
+test = ["pytest>=8", "duckdb>=1.0", "zstandard>=0.22"]
 
 [project.scripts]
 reddit-rss-miner = "reddit_rss_miner.cli:main"

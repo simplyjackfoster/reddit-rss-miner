@@ -13,3 +13,9 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+*.scan.json
+*.crawl.json
+*.parquet
+*.zst
+*.enriching
+.venv/

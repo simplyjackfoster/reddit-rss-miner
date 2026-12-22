@@ -46,7 +46,9 @@ def test_rows_schema_unfiltered_and_one_write_per_post():
     row = mem.writes[0][1].to_dict()
     assert row["matched_in"] == "dedicated_subreddit" and row["matched_terms"] == [] and row["item_type"] == "comment"
     assert row["author_flags"] == ["official"] and mem.writes[0][0].to_dict()["author_flags"] == []
-    assert list(row)[-1] == "author_flags"
+    assert list(row)[14] == "author_flags" and list(row)[15:] == ["score", "num_comments", "parent_id", "author_flair",
+                                                                  "post_flair", "origin", "score_final", "removal"]
+    assert row["score"] is None and row["origin"] == "rss", "RSS has no scores: unknown, never 0"
 
 
 def test_max_posts_stops_early():

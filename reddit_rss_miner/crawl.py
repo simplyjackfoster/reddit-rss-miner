@@ -11,7 +11,7 @@ continues listing pagination from the last post id in the file.
 Ceiling: Reddit listings stop at ~1,000 items (fewer once removed posts drop out; measured 988 on a
 large subreddit). When the listing exhausts at or above ``CEILING_SUSPECT_AT`` the crawl reports
 ``ceiling_suspected`` and says so on stderr, because that is a platform limit, not the end of the
-subreddit's history. Search with ``--time`` filters reaches further back.
+subreddit's history. The archive sources (``--source arctic``, ``--import``) have no such ceiling.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Callable, Protocol
 
 from .authors import AuthorFlagger
-from .batch import Row, subreddit_of
+from .batch import Row
 from .client import CommentFetcher, ListingReader
 from .feed import Entry
 from .transport import redact
@@ -72,7 +72,8 @@ class StderrCrawlReporter:
         if s.ceiling_suspected:
             self._log(f"[ceiling] Listing exhausted at {s.posts_listed_total} posts. This is Reddit's ~{LISTING_CEILING}-item "
                       "listing ceiling, a platform limit, NOT confirmation that no older history exists. "
-                      "Use search mode with --time year/month to reach further back.")
+                      f"Go past it with the archive (no token needed), into its own file: --full-subreddit {s.subreddit} "
+                      f"--source arctic --rows {s.subreddit}.archive.jsonl   or --import dump files.")
         elif s.exhausted:
             self._log(f"[listing] exhausted at {s.posts_listed_total} posts: below the ceiling, so this is the whole listing")
         self._log(f"[crawl] done: {s.posts_fetched} posts fetched ({s.posts_skipped_resume} skipped as already present), "
@@ -203,11 +204,4 @@ class SubredditCrawler:
         s.rows_written += len(rows)
 
     def _row(self, post: Entry, item: Entry) -> Row:
-        return Row(
-            sub=subreddit_of(post.url), post_id=post.id, post_title=post.title,
-            item_id=item.id, item_type="post" if item is post else "comment",
-            author=item.author, body=item.body, url=item.url, updated=item.updated,
-            links=list(item.links), images=list(item.images),
-            matched_terms=[], matched_in=MATCHED_IN_DEDICATED, snippet=None,
-            author_flags=self._flagger.flags(item.author),
-        )
+        return Row.build(post, item, MATCHED_IN_DEDICATED, [], None, self._flagger.flags(item.author))

@@ -81,8 +81,10 @@ def test_stats_dict_shape_and_conditional_key(fake, terms):
 
 def test_facade_returns_dicts(fake, terms):
     rows, stats = run_batch(fake, ["x"], terms, 50, "relevance", "all", 0, breaker_after=5, progress_every=0, zero_retry_delay=0, reporter=NullReporter())
-    assert isinstance(rows[0], dict) and list(rows[0]) == ["sub", "post_id", "post_title", "item_id", "item_type", "author", "body",
-                                                             "url", "updated", "links", "images", "matched_terms", "matched_in", "snippet", "author_flags"]
+    assert isinstance(rows[0], dict) and list(rows[0])[:15] == ["sub", "post_id", "post_title", "item_id", "item_type", "author", "body",
+                                                                  "url", "updated", "links", "images", "matched_terms", "matched_in", "snippet", "author_flags"]
+    assert list(rows[0])[15:] == ["score", "num_comments", "parent_id", "author_flair", "post_flair", "origin", "score_final", "removal"]
+    assert rows[0]["score"] is None and rows[0]["score_final"] is None and rows[0]["origin"] == "rss"
     assert stats["summary"]["verdicts"]["x :: Tana"] == "confirmed_zero_presence"
 
 

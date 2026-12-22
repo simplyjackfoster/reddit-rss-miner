@@ -77,6 +77,30 @@ class Row:
     matched_in: str
     snippet: str | None
     author_flags: list[str] = field(default_factory=list)
+    # Added in 0.5. None means unknown: RSS has no scores, so an RSS row is never given a 0.
+    score: int | None = None
+    num_comments: int | None = None
+    parent_id: str | None = None
+    author_flair: str | None = None
+    post_flair: str | None = None
+    origin: str = "rss"
+    score_final: bool | None = None
+    removal: str | None = None
+
+    @classmethod
+    def build(cls, post: Entry, item: Entry, matched_in: str, terms: list[str], snippet: str | None,
+              author_flags: list[str]) -> "Row":
+        """The one place an Entry becomes a Row, so every source writes the same columns."""
+        return cls(
+            sub=item.sub or post.sub or subreddit_of(post.url), post_id=post.id, post_title=post.title,
+            item_id=item.id, item_type=MATCHED_IN_POST if item.is_post else MATCHED_IN_COMMENT,
+            author=item.author, body=item.body, url=item.url, updated=item.updated,
+            links=list(item.links), images=list(item.images),
+            matched_terms=terms, matched_in=matched_in, snippet=snippet, author_flags=author_flags,
+            score=item.score, num_comments=item.num_comments, parent_id=item.parent_id,
+            author_flair=item.author_flair, post_flair=item.post_flair or post.post_flair,
+            origin=item.origin, score_final=item.score_final, removal=item.removal,
+        )
 
     def to_dict(self) -> dict:
         return {
@@ -86,7 +110,13 @@ class Row:
             "links": self.links, "images": self.images,
             "matched_terms": self.matched_terms, "matched_in": self.matched_in, "snippet": self.snippet,
             "author_flags": self.author_flags,
+            "score": self.score, "num_comments": self.num_comments, "parent_id": self.parent_id,
+            "author_flair": self.author_flair, "post_flair": self.post_flair,
+            "origin": self.origin, "score_final": self.score_final, "removal": self.removal,
         }
+
+
+ROW_KEYS: tuple[str, ...] = tuple(Row("", "", "", "", "", None, "", None, "", [], [], [], "", None).to_dict())
 
 
 @dataclass
@@ -433,14 +463,7 @@ class BatchRunner:
         return rows
 
     def _row(self, post: Entry, item: Entry, matched_in: str, terms: list[str], snippet: str | None) -> Row:
-        return Row(
-            sub=subreddit_of(post.url), post_id=post.id, post_title=post.title,
-            item_id=item.id, item_type=MATCHED_IN_POST if item is post else MATCHED_IN_COMMENT,
-            author=item.author, body=item.body, url=item.url, updated=item.updated,
-            links=list(item.links), images=list(item.images),
-            matched_terms=terms, matched_in=matched_in, snippet=snippet,
-            author_flags=self._flagger.flags(item.author),
-        )
+        return Row.build(post, item, matched_in, terms, snippet, self._flagger.flags(item.author))
 
 
 def run_batch(rd, subs, terms, limit, sort, t, delay, thread_context=False, scope="all",
