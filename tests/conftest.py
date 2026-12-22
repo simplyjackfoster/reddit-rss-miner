@@ -73,3 +73,81 @@ def fake():
 
 
 NO_SLEEP = lambda s: None
+
+
+# --------------------------------------------------------------------------- archive fakes
+
+
+def rs(i, ts, title, selftext="", sub="x", score=5, **over):
+    """A post record in the archive's shape (bare id, numeric created_utc)."""
+    rec = {"id": i, "name": f"t3_{i}", "subreddit": sub, "created_utc": ts, "title": title, "selftext": selftext,
+           "author": "alice", "score": score, "num_comments": 3, "is_self": True, "url": f"https://www.reddit.com/r/{sub}/comments/{i}/t/",
+           "permalink": f"/r/{sub}/comments/{i}/t/", "link_flair_text": None, "author_flair_text": None,
+           "retrieved_on": int(ts) + 40 * 3600}
+    rec.update(over)
+    return rec
+
+
+def rc(i, ts, link, body, sub="x", parent=None, score=2, **over):
+    rec = {"id": i, "name": f"t1_{i}", "subreddit": sub, "created_utc": ts, "link_id": f"t3_{link}",
+           "parent_id": parent or f"t3_{link}", "body": body, "author": "bob", "score": score,
+           "author_flair_text": None, "retrieved_on": int(ts) + 40 * 3600}
+    rec.update(over)
+    return rec
+
+
+class ArchiveResp:
+    def __init__(self, status=200, payload=None, headers=None):
+        self.status_code, self._payload, self.headers = status, payload, headers or {}
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("not json")
+        return self._payload
+
+
+class FakeArchive:
+    """A requests.Session stand-in that answers like the Arctic Shift API from in-memory records.
+
+    ``inclusive`` switches whether ``after`` includes its own second: the real API's choice is not
+    documented, so the client must be right either way. ``fail_after`` makes every call past the
+    Nth return HTTP 530, the error the real service gave on the day this was written."""
+
+    def __init__(self, posts=(), comments=(), inclusive=False, fail_after=None, envelope=True):
+        self.posts, self.comments = list(posts), list(comments)
+        self.inclusive, self.fail_after, self.envelope = inclusive, fail_after, envelope
+        self.calls, self.headers = [], {}
+
+    def get(self, url, params=None, timeout=None):
+        params = dict(params or {})
+        self.calls.append((url, params))
+        if self.fail_after is not None and len(self.calls) > self.fail_after:
+            return ArchiveResp(530, None)
+        path = url.split(".com", 1)[1]
+        pool = self.posts if "/posts/" in path else self.comments
+        if path.endswith("/ids"):
+            wanted = set(params["ids"].split(","))
+            data = [r for r in pool if r["id"] in wanted]
+        else:
+            data = [r for r in pool if self._keep(r, params)]
+            data.sort(key=lambda r: (r["created_utc"], r["id"]), reverse=params.get("sort") == "desc")
+            data = data[:int(params.get("limit", 25))]
+        return ArchiveResp(200, {"data": data} if self.envelope else data)
+
+    def _keep(self, r, p):
+        if p.get("subreddit") and r["subreddit"].lower() != p["subreddit"].lower():
+            return False
+        if p.get("link_id") and r.get("link_id") != f"t3_{p['link_id']}":
+            return False
+        if p.get("after") is not None and not (r["created_utc"] >= p["after"] if self.inclusive else r["created_utc"] > p["after"]):
+            return False
+        if p.get("before") is not None and not r["created_utc"] < p["before"]:
+            return False
+        if p.get("query") and not all(w.lower() in (r.get("title", "") + " " + r.get("selftext", "")).lower() for w in p["query"].split()):
+            return False
+        return True
+
+
+def archive_client(fake):
+    from reddit_rss_miner import ArchiveTransport, ArcticShiftClient
+    return ArcticShiftClient(ArchiveTransport(session=fake, sleep=lambda s: None), clock=lambda: 2_000_000_000)

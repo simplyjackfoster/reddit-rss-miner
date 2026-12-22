@@ -9,6 +9,10 @@ from typing import Iterator
 
 ATOM_NS = {"a": "http://www.w3.org/2005/Atom"}
 
+ORIGIN_RSS = "rss"
+ORIGIN_ARCTIC_API = "arctic_api"
+ORIGIN_DUMP = "dump"
+
 _REDDIT_INTERNAL = re.compile(
     r"^https?://(?:www\.|old\.)?reddit\.com/(?:user/|u/|message/|r/[^/]+/?$|r/[^/]+/comments/)", re.I
 )
@@ -28,6 +32,18 @@ class Entry:
     links: list[str] = field(default_factory=list)
     images: list[str] = field(default_factory=list)
     videos: list[str] = field(default_factory=list)
+    # Filled by archive sources only. RSS carries none of these, so they stay None (unknown), never 0.
+    score: int | None = None
+    num_comments: int | None = None
+    parent_id: str | None = None        # comments: fullname of the parent (t1_ comment or t3_ post)
+    link_id: str | None = None          # comments: fullname of the thread (t3_)
+    sub: str | None = None
+    author_flair: str | None = None
+    post_flair: str | None = None
+    score_final: bool | None = None     # False while an archive still holds the placeholder score
+    removal: str | None = None          # deleted | moderator | reddit | ... when the archive knows
+    created_utc: int | None = None
+    origin: str = ORIGIN_RSS
 
     @property
     def is_post(self) -> bool:
@@ -65,6 +81,33 @@ def extract_media(content_html: str) -> dict[str, list[str]]:
             continue
         seen.add(href)
         (videos if any(host in href for host in _VIDEO_HOSTS) else links).append(href)
+    return {"links": links, "images": images, "videos": videos}
+
+
+_TEXT_URL = re.compile(r"https?://[^\s<>\[\]()\"']+", re.I)
+_IMAGE_URL = re.compile(r"(?:^https?://(?:i\.redd\.it|preview\.redd\.it|i\.imgur\.com)/|\.(?:png|jpe?g|gif|webp)(?:\?|$))", re.I)
+
+
+def extract_media_text(text: str, link_url: str | None = None) -> dict[str, list[str]]:
+    """The same split as ``extract_media`` for sources that carry markdown, not HTML.
+
+    ``link_url`` is a link post's target. Reddit-internal URLs are dropped, as they are for feeds.
+    """
+    links: list[str] = []
+    images: list[str] = []
+    videos: list[str] = []
+    seen: set[str] = set()
+    for raw in ([link_url] if link_url else []) + _TEXT_URL.findall(text or ""):
+        url = html.unescape(raw).rstrip(".,;:!?*_")
+        if url in seen or _REDDIT_INTERNAL.match(url) or not _ABSOLUTE_URL.match(url):
+            continue
+        seen.add(url)
+        if any(host in url for host in _VIDEO_HOSTS):
+            videos.append(url)
+        elif _IMAGE_URL.search(url):
+            images.append(url)
+        else:
+            links.append(url)
     return {"links": links, "images": images, "videos": videos}
 
 
